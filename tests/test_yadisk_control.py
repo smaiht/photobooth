@@ -1338,6 +1338,7 @@ class CafeUnlockTests(unittest.IsolatedAsyncioTestCase):
              patch.object(main, "_cafe_unlock_sessions_remaining", 9), \
              patch("backend.main.yadisk_cloud.current_event_folder",
                    return_value="Кафе"), \
+             patch("backend.main.yadisk_control.notify_admin") as notify, \
              patch("backend.main.broadcast", new_callable=AsyncMock) as broadcast:
             result = await main.handle_disk_command(command)
             persisted = json.loads(
@@ -1350,6 +1351,7 @@ class CafeUnlockTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["unlock_sessions_remaining"], 12)
         self.assertEqual(persisted, {"remaining_sessions": 12})
         self.assertFalse(temporary_exists)
+        notify.assert_called_once()  # changed on the booth itself
         broadcast.assert_awaited_once()
         state_payload = broadcast.await_args.args[0]
         self.assertFalse(state_payload["start_locked"])
@@ -1385,11 +1387,13 @@ class CafeUnlockTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(main, "_cafe_unlock_sessions_remaining", 5), \
                  patch("backend.main.yadisk_cloud.current_event_folder",
                        return_value="Кафе"), \
+                 patch("backend.main.yadisk_control.notify_admin") as notify, \
                  patch("backend.main.broadcast", new_callable=AsyncMock):
                 result = await main.handle_disk_command({
                     "command_id": "a" * 32,
                     "command": "unblock",
                     "data": {"sessions": sessions},
+                    "reply_target": {"provider": "telegram", "conversation_id": 1},
                 })
                 persisted = json.loads(
                     (Path(tmpdir) / "cafe_unlock_state.json").read_text(
@@ -1401,6 +1405,7 @@ class CafeUnlockTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(persisted, {"remaining_sessions": expected})
             self.assertIn(f"Списано фотосессий: {5 - expected}",
                           result["message"])
+            notify.assert_not_called()  # the bot has already answered its own command
 
     async def test_unblock_rejects_non_integer_or_out_of_range_sessions(self):
         invalid_values = (None, True, 1.5, "2", -1001, 1001)

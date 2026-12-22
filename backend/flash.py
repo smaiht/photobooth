@@ -27,7 +27,6 @@ import contextlib
 import logging
 import os
 import time
-import uuid
 
 from bleak import BleakClient, BleakScanner
 from serial.tools import list_ports
@@ -363,15 +362,9 @@ async def _watch(config):
             finally:
                 _poll = None
         if fixes:
-            try:
-                await yadisk_control.publish_booth_notice(
-                    "flash",
-                    "Настройки вспышки восстановлены",
-                    "Сбились настройки вспышки, возвращены к эталону:\n" + "\n".join(fixes),
-                    notice_id=uuid.uuid4().hex,
-                )
-            except Exception as exc:
-                log.warning("Flash: notice not published: %s", exc)
+            yadisk_control.notify_admin(
+                "flash", "Настройки вспышки восстановлены",
+                "Сбились настройки вспышки, возвращены к эталону:\n" + "\n".join(fixes))
         if not session_active:  # in a session the battery is unknown: the cycle stays
             cycle = next_cycle(cycle, battery)
             problems += await _charger(cycle)

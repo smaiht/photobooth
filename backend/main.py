@@ -574,8 +574,9 @@ def _start_locked() -> bool:
 
 
 def _payment_active() -> bool:
-    """An unpaid or unresolved payment is kept; anything else is forgotten."""
-    return bool(_cafe_payment) and not _cafe_payment.get("credited")
+    """An unpaid or unresolved payment holds the screen until the guest closes it."""
+    return bool(_cafe_payment) and not (
+        _cafe_payment.get("credited") or _cafe_payment.get("closed"))
 
 
 def _payment_in_flight() -> bool:
@@ -619,7 +620,7 @@ def _payment_state() -> dict:
     if _cafe_payment and _cafe_payment.get("credited"):
         if not _start_locked():
             state["status"] = "succeeded"
-    elif _payment_in_flight():
+    elif _payment_active() and _payment_in_flight():
         state.update({
             "status": _cafe_payment["status"],
             "qr": _cafe_payment.get("qr", "") if _cafe_payment["status"] == "pending" else "",
@@ -698,85 +699,38 @@ def _fail_cafe_payment(exc: Exception) -> None:
         log.error("Cafe payment state could not be saved: %s", save_exc)
         return
     _payment_notice = ""
-    _payment_alert_until = time.monotonic() + PAYMENT_ALERT_SECONDS
+    if _payment_active():
+        _payment_alert_until = time.monotonic() + PAYMENT_ALERT_SECONDS
     log.error("Cafe payment failed (%s: %s); kept for the admin: request_id=%s id=%s",
               type(exc).__name__, exc, payment.get("request_id"), payment.get("id"))
+    _notify_payment_admin("review", payment)
 
 
-async def _send_payment_notice(
-    *,
-    stage: str,
-    request_id: str,
-    sessions: int,
-    amount: str,
-    event: str,
-    payment_id: str,
-) -> None:
-    short_id = request_id[:8]
-    amount_str = f"{amount} ₽" if amount else ""
-    event_str = f"\nСобытие: {event}" if event else ""
-
-    if stage == "start":
-        title = f"Оплата начата [#{short_id}]"
-        text = (
-            f"🟡 Ожидание оплаты по QR\n"
-            f"Сумма: {amount_str} (сессий: {sessions}){event_str}\n"
-            f"ID: {request_id}"
-        )
-    elif stage == "succeeded":
-        title = f"Оплата прошла [#{short_id}]"
-        yoo_str = f"\nЮKassa ID: {payment_id}" if payment_id else ""
-        text = (
-            f"🟢 Успешно оплачено\n"
-            f"Сумма: {amount_str} (начислено сессий: {sessions}){event_str}\n"
-            f"ID: {request_id}{yoo_str}"
-        )
-    elif stage == "canceled_by_guest":
-        title = f"Оплата отменена [#{short_id}]"
-        yoo_str = f"\nЮKassa ID: {payment_id}" if payment_id else ""
-        text = (
-            f"🔴 Гость закрыл экран оплаты\n"
-            f"Сумма: {amount_str} (сессий: {sessions}){event_str}\n"
-            f"ID: {request_id}{yoo_str}"
-        )
-    else:
-        return
-
-    notice_id = hashlib.sha256(f"{request_id}:{stage}".encode("utf-8")).hexdigest()[:32]
-    try:
-        await yadisk_control.publish_booth_notice(
-            "payment", title, text, notice_id=notice_id)
-        log.info("Payment notice published for admin: %s %s", stage, short_id)
-    except Exception as exc:
-        log.warning("Could not publish payment notice (%s): %s", stage, exc)
+_PAYMENT_NOTICES = {
+    "start": ("Оплата начата", "🟡 Ожидание оплаты по QR"),
+    "succeeded": ("Оплата прошла", "🟢 Успешно оплачено, сессии начислены"),
+    "canceled_by_guest": (
+        "Гость закрыл QR",
+        "🔴 Оплату ещё проверяем: если пройдёт до новой покупки, сессии начислятся"),
+    "review": ("Оплата не зачислена", "⚠️ Проверьте платёж в ЮKassa: сессии не начислены"),
+}
 
 
-def _notify_payment_admin(stage: str, payment: dict, payment_id: str = "") -> None:
-    request_id = str(payment.get("request_id") or "")
-    if not request_id:
-        return
-    sessions = _payment_sessions(payment)
-    raw_amount = (
-        payment.get("request", {}).get("amount", {}).get("value")
-        or (payment.get("amount") or {}).get("value")
-        or ""
+def _notify_payment_admin(stage: str, payment: dict) -> None:
+    request_id = payment["request_id"]
+    title, summary = _PAYMENT_NOTICES[stage]
+    amount = payment["request"].get("amount", {}).get("value", "").removesuffix(".00")
+    text = (
+        f"{summary}\n"
+        f"Сумма: {amount} ₽ (сессий: {_payment_sessions(payment)})\n"
+        f"Событие: {payment['event']}\n"
+        f"ID: {request_id}"
     )
-    amount = str(raw_amount).removesuffix(".00")
-    event = str(payment.get("event") or _active_event_name())
-    pid = str(payment_id or payment.get("id") or "")
-
-    task = asyncio.create_task(
-        _send_payment_notice(
-            stage=stage,
-            request_id=request_id,
-            sessions=sessions,
-            amount=amount,
-            event=event,
-            payment_id=pid,
-        )
-    )
-    _service_tasks.add(task)
-    task.add_done_callback(_service_tasks.discard)
+    if payment.get("id"):
+        text += f"\nЮKassa ID: {payment['id']}"
+    yadisk_control.notify_admin(
+        "payment", f"{title} [#{request_id[:8]}]", text,
+        notice_id=hashlib.sha256(f"{request_id}:{stage}".encode("utf-8")).hexdigest()[:32])
 
 
 async def _start_cafe_payment(sessions) -> None:
@@ -843,17 +797,17 @@ async def _start_cafe_payment(sessions) -> None:
 
 
 async def _cancel_cafe_payment() -> None:
-    """The guest closes the QR, and the booth forgets the payment.
+    """The guest closes the QR, but the booth keeps checking the payment.
 
-    YooKassa cannot cancel a pending payment, so a code paid after this is left
-    to support: its id stays in the log and the event journal.
+    YooKassa cannot cancel a pending payment, so a code paid after this is still
+    credited until the next purchase takes its place.
     """
     payment = _cafe_payment
-    if payment and payment["status"] in ("creating", "pending"):
+    if _payment_active() and payment["status"] in ("creating", "pending"):
         try:
-            _save_cafe_payment(None)
+            _save_cafe_payment({**payment, "closed": True})
         except OSError:
-            log.exception("Could not forget the canceled Cafe payment")
+            log.exception("Could not close the Cafe payment")
         else:
             _record_event_history({
                 "type": "payment", "status": "canceled_by_guest",
@@ -916,7 +870,7 @@ async def _poll_cafe_payment() -> None:
                     _record_event_history(record)
                     log.info("Cafe payment %s: %s", result["id"], result["status"])
                     if result["status"] == "succeeded":
-                        _notify_payment_admin("succeeded", payment, payment_id=result["id"])
+                        _notify_payment_admin("succeeded", payment)
                 recovered = bool(_payment_notice)
                 _payment_notice = ""
                 if changed or recovered:
@@ -1563,6 +1517,7 @@ async def run_session(test_session: bool = False):
         video_recorder.abort()
         if camera and camera.is_connected:
             camera.stop_live_view()
+        await broadcast({"type": "error", "message": "Съёмка не удалась. Обратитесь к администратору"})
         await set_state(
             "idle" if camera and camera.is_connected else "camera_searching")
     finally:
@@ -3546,6 +3501,10 @@ async def handle_disk_command(command: dict) -> dict:
                        f"Остаток: {remaining}")
         else:
             message = "Остаток разрешённых фотосессий: 0"
+        # A command from the bot is answered in its chat; the booth itself must report.
+        if previous_sessions != remaining and not command.get("reply_target"):
+            yadisk_control.notify_admin(
+                "payment", "Сессии изменены на будке", f"{message} (было {previous_sessions})")
         return {
             "status": "ok",
             "message": message,

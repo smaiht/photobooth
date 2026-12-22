@@ -611,6 +611,8 @@ async def _process_queue():
             log.info("Print submitted to Windows: %s", job["path"])
         except Exception as exc:
             log.error(f"Print failed: {exc}")
+            from ..yadisk_control import notify_admin
+            notify_admin("print", "Печать не удалась", str(exc))
         finally:
             cleanup_paths = list(job["delete_paths"])
             if job["delete_after"]:
