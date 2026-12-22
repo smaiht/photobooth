@@ -58,6 +58,7 @@ _transfer_session: aiohttp.ClientSession | None = None
 _root = ""
 _token = ""
 _configured = False
+_notice_tasks: set[asyncio.Task] = set()
 
 
 @dataclass(frozen=True)
@@ -400,6 +401,20 @@ async def _prune_booth_notices(keep: int = MAX_BOOTH_NOTICES) -> None:
             if response.status not in (202, 204, 404):
                 log.warning(
                     "Control: could not prune notice %s: %s", name, response.status)
+
+
+def notify_admin(kind: str, title: str, text: str, notice_id: str | None = None) -> None:
+    """Publish a notice in the background: the booth never waits for the Disk."""
+    async def publish():
+        try:
+            await publish_booth_notice(
+                kind, title, text, notice_id=notice_id or uuid.uuid4().hex)
+        except Exception as exc:
+            log.warning("Admin notice not published (%s): %s", title, exc)
+
+    task = asyncio.create_task(publish())
+    _notice_tasks.add(task)
+    task.add_done_callback(_notice_tasks.discard)
 
 
 async def publish_booth_notice(

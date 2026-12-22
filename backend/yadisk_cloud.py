@@ -946,6 +946,8 @@ async def yadisk_upload_queue_loop() -> None:
             delay = RETRY_MIN_SECONDS
             continue
 
+        # One broken session must not hold up the rest: it goes to the end.
+        _queue.append(_queue.pop(0))
         await _close_sessions()
         await asyncio.sleep(delay)
         delay = min(delay * 2, RETRY_MAX_SECONDS)

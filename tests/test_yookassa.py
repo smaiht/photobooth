@@ -270,14 +270,42 @@ class CafePaymentTests(unittest.IsolatedAsyncioTestCase):
             (self.root / "cafe_unlock_state.json").read_text(encoding="utf-8"))
         self.assertEqual(persisted, {"remaining_sessions": 0})
 
-    async def test_guest_cancel_forgets_only_an_unpaid_payment(self):
+    async def test_closed_qr_is_still_credited_until_the_next_purchase(self):
         from backend import main
         with ExitStack() as stack:
             for context in self._booth():
                 stack.enter_context(context)
+            stack.enter_context(patch.object(main, "_ensure_payment_task"))
             await main._cancel_cafe_payment()
-            self.assertEqual(main._load_cafe_unlock_state(), (0, None))
+            closed = main._cafe_payment
+            self.assertEqual(main._load_cafe_unlock_state(), (0, closed))
             self.assertEqual(main._payment_state()["status"], "idle")
+
+            # The same package again is a new request with a new QR.
+            await main._start_cafe_payment(1)
+            self.assertNotEqual(main._cafe_payment["request_id"], closed["request_id"])
+            self.assertEqual(main._payment_state()["status"], "creating")
+
+        self.assertTrue(self._resumes_polling(0, closed))
+        remaining, payment, state = await self._poll(
+            _response(status="succeeded", paid=True), payment=closed)
+        self.assertEqual(remaining, 1)
+        self.assertTrue(payment["credited"])
+        self.assertEqual(state["status"], "succeeded")
+
+    async def test_failed_closed_qr_does_not_hold_the_screen(self):
+        remaining, payment, state = await self._poll(
+            _response(status="succeeded", paid=True, amount={"value": "1.00", "currency": "RUB"}),
+            payment={**self.payment, "closed": True})
+        self.assertEqual(remaining, 0)
+        self.assertEqual(payment["status"], "review")
+        self.assertEqual(state["status"], "idle")
+
+    async def test_guest_cancel_keeps_a_paid_receipt(self):
+        from backend import main
+        with ExitStack() as stack:
+            for context in self._booth():
+                stack.enter_context(context)
 
             # A cancel racing the credit must not drop the paid receipt.
             paid = {**self.payment, "status": "succeeded", "credited": True}
@@ -508,7 +536,7 @@ class CafePaymentTests(unittest.IsolatedAsyncioTestCase):
             kind, title, text = publish_mock.await_args.args
             self.assertEqual(kind, "payment")
             self.assertIn(short_id, title)
-            self.assertIn("Оплата отменена", title)
+            self.assertIn("Гость закрыл QR", title)
             publish_mock.reset_mock()
 
             # 3. Successful payment

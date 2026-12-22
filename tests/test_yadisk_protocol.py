@@ -120,6 +120,26 @@ class ConnectionSettingsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(headers["Authorization"], "OAuth secret")
 
 
+class UploadQueueTests(unittest.IsolatedAsyncioTestCase):
+    async def test_broken_session_does_not_hold_up_the_next_one(self):
+        class Stop(Exception):
+            pass
+
+        broken, good = {"session_id": "broken"}, {"session_id": "good"}
+        queue = [broken, good]
+        with patch.object(yadisk_cloud, "_configured", True), \
+             patch.object(yadisk_cloud, "_queue", queue), \
+             patch("backend.yadisk_cloud._queue_save"), \
+             patch("backend.yadisk_cloud._connect", AsyncMock(return_value=True)), \
+             patch("backend.yadisk_cloud._close_sessions", AsyncMock()), \
+             patch("backend.yadisk_cloud._upload_job", AsyncMock(side_effect=lambda job: job is good)), \
+             patch("backend.yadisk_cloud.asyncio.sleep", AsyncMock(side_effect=[None, Stop])):
+            with self.assertRaises(Stop):
+                await yadisk_cloud.yadisk_upload_queue_loop()
+
+        self.assertEqual(queue, [broken])
+
+
 class UploadOrderingTests(unittest.IsolatedAsyncioTestCase):
     async def test_event_switch_uploads_promo_before_becoming_active(self):
         calls = []
