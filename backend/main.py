@@ -2298,6 +2298,23 @@ def _service_status_snapshot() -> dict:
     }
 
 
+@app.post("/api/service/opened")
+async def service_opened():
+    event = _active_event_name() or "не задан"
+    opened_at = datetime.now().strftime("%H:%M:%S")
+    log.info("Service menu opened (state=%s, event=%s)", STATE, event)
+    _record_event_history({
+        "type": "service_menu_opened",
+        "state": STATE,
+    })
+    yadisk_control.notify_admin(
+        "service_menu",
+        "Открыто сервисное меню",
+        f"Событие: {event}\nСостояние: {STATE}\nВремя на будке: {opened_at}",
+    )
+    return {"ok": True}
+
+
 @app.get("/api/service/status")
 async def get_service_status():
     return await asyncio.to_thread(_service_status_snapshot)

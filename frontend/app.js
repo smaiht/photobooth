@@ -2571,7 +2571,7 @@ async function applyServiceTemplate() {
 }
 
 function openServiceModal() {
-    if (!serviceModal) return;
+    if (!serviceModal || !serviceModal.hidden) return;
     serviceConfig = null;
     serviceEditedField = null;
     clearDraft();
@@ -2579,6 +2579,9 @@ function openServiceModal() {
     renderNetworkNotice("Загрузка адаптеров…", true);
     renderServiceStatusLoading();
     serviceModal.hidden = false;
+    if (!previewMode) {
+        fetch("/api/service/opened", { method: "POST", keepalive: true }).catch(() => {});
+    }
     refreshNetworkStatus();
     refreshServiceStatus();
     loadServiceConfig().catch(() => {});

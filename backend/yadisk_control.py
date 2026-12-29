@@ -45,6 +45,7 @@ COMMAND_ID_RE = re.compile(r"^[a-f0-9]{32}$")
 # name pattern and a hard cap on how many may wait in to_vps.
 MAX_BOOTH_NOTICE_TEXT = 3500
 MAX_BOOTH_NOTICES = 20
+NOTICE_RETRY_DELAYS = (5, 15, 30)
 BOOTH_NOTICE_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 BOOTH_NOTICE_NAME_RE = re.compile(
     r"^notice_[0-9]{8}T[0-9]{6}Z_[a-f0-9]{32}\.json$")
@@ -405,12 +406,25 @@ async def _prune_booth_notices(keep: int = MAX_BOOTH_NOTICES) -> None:
 
 def notify_admin(kind: str, title: str, text: str, notice_id: str | None = None) -> None:
     """Publish a notice in the background: the booth never waits for the Disk."""
+    stable_id = notice_id or uuid.uuid4().hex
+
     async def publish():
-        try:
-            await publish_booth_notice(
-                kind, title, text, notice_id=notice_id or uuid.uuid4().hex)
-        except Exception as exc:
-            log.warning("Admin notice not published (%s): %s", title, exc)
+        for attempt in range(len(NOTICE_RETRY_DELAYS) + 1):
+            try:
+                await publish_booth_notice(kind, title, text, notice_id=stable_id)
+                return
+            except Exception as exc:
+                if (isinstance(exc, ValueError)
+                        or not _configured
+                        or attempt >= len(NOTICE_RETRY_DELAYS)):
+                    log.warning("Admin notice not published (%s): %s", title, exc)
+                    return
+                delay = NOTICE_RETRY_DELAYS[attempt]
+                log.warning(
+                    "Admin notice retry %d/%d in %ds (%s): %s",
+                    attempt + 1, len(NOTICE_RETRY_DELAYS), delay, title, exc,
+                )
+                await asyncio.sleep(delay)
 
     task = asyncio.create_task(publish())
     _notice_tasks.add(task)
@@ -801,4 +815,10 @@ async def control_poll_loop(handler: Callable[[dict], Awaitable[dict]]) -> None:
 
 
 async def control_close() -> None:
+    if _notice_tasks:
+        _, pending = await asyncio.wait(list(_notice_tasks), timeout=5)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
     await _close_sessions()

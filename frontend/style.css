@@ -1519,21 +1519,26 @@ html, body {
        while the guest looks at the frames. */
     z-index: 12;
     position: absolute;
-    bottom: 1.6vh;
+    top: calc(5vh + 0.6vw);
     left: 50%;
     transform: translateX(-50%);
-    padding: 0.35vw 0.85vw;
+    padding: 0.85vw 1.6vw;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.72);
-    color: #6f6a63;
-    font-size: 0.95vw;
-    font-weight: 500;
+    background: rgba(255, 255, 255, 0.82);
+    color: #222;
+    font-size: 1.45vw;
+    font-weight: 700;
     opacity: 1;
     white-space: nowrap;
 }
 #screen-template:has(.photo-viewer:not([hidden])) #template-timer {
+    /* Over a full-screen photo it goes back to the bottom, off the faces. */
+    top: auto;
+    bottom: 1.6vh;
+    padding: 0.35vw 0.85vw;
     background: rgba(0, 0, 0, 0.34);
     color: #fff;
+    font-size: 0.95vw;
 }
 
 /* Photo viewer: an overlay inside the template screen, not a separate screen. */

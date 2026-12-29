@@ -1943,6 +1943,57 @@ class BoothNoticeTests(unittest.IsolatedAsyncioTestCase):
             f"/control/to_vps/{names[1]}",
         ])
 
+    async def test_notify_admin_retries_same_id_and_control_close_waits_for_it(self):
+        notice_ids = []
+        order = []
+
+        async def publish(_kind, _title, _text, *, notice_id=None):
+            notice_ids.append(notice_id)
+            if len(notice_ids) == 1:
+                raise RuntimeError("temporary network error")
+            order.append("published")
+
+        async def close_sessions():
+            order.append("closed")
+
+        with patch.object(yadisk_control, "_configured", True), \
+             patch.object(yadisk_control, "_notice_tasks", set()), \
+             patch.object(yadisk_control, "NOTICE_RETRY_DELAYS", (0,)), \
+             patch("backend.yadisk_control.publish_booth_notice", side_effect=publish), \
+             patch("backend.yadisk_control._close_sessions", side_effect=close_sessions):
+            yadisk_control.notify_admin("service_menu", "t", "b")
+            await yadisk_control.control_close()
+
+        self.assertEqual(len(notice_ids), 2)
+        self.assertEqual(notice_ids[0], notice_ids[1])
+        self.assertEqual(order, ["published", "closed"])
+
+    async def test_service_menu_open_publishes_distinct_notice_every_time(self):
+        uploaded = []
+
+        async def upload(payload, path):
+            uploaded.append((path, json.loads(payload)))
+
+        with patch.object(yadisk_control, "_configured", True), \
+             patch.object(yadisk_control, "_root", "/control"), \
+             patch.object(yadisk_control, "_notice_tasks", set()), \
+             patch("backend.yadisk_control._connect", AsyncMock(return_value=True)), \
+             patch("backend.yadisk_control._upload_bytes", side_effect=upload), \
+             patch("backend.yadisk_control._close_sessions", AsyncMock()), \
+             patch.object(main, "_event_history_ready", False):
+            await main.service_opened()
+            await main.service_opened()
+            await yadisk_control.control_close()
+
+        self.assertEqual(len(uploaded), 2)
+        self.assertNotEqual(uploaded[0][0], uploaded[1][0])
+        self.assertNotEqual(
+            uploaded[0][1]["notice_id"], uploaded[1][1]["notice_id"])
+        for _path, notice in uploaded:
+            self.assertEqual(notice["message_type"], "booth_notice")
+            self.assertEqual(notice["kind"], "service_menu")
+            self.assertTrue(notice["text"].strip())
+
 
 class EventConfigEncodingTests(unittest.TestCase):
     def test_event_config_is_always_read_as_utf8(self):
